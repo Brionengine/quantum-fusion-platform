@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "quantum-fusion-bench"
+version = "0.1.0"
+description = "Honest benchmarking of classical vs quantum optimizers on tokamak plasma-shaping problems"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Brion" }]
+keywords = ["fusion", "tokamak", "plasma", "quantum-computing", "optimization", "benchmark"]
+
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "freegs>=0.8",
+    "cma>=3.3",
+]
+
+[project.optional-dependencies]
+quantum = ["pennylane>=0.40"]
+plasma = ["plasmapy>=2024.2"]
+plot = ["matplotlib>=3.7"]
+dev = ["pytest>=7.4"]
+
+[project.scripts]
+qfb = "qfb.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["qfb*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning", "ignore::UserWarning"]
