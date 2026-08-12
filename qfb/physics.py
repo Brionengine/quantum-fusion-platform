@@ -177,7 +177,9 @@ class TokamakEquilibrium:
         shape = shape_from_boundary(rz) if rz is not None else INVALID_SHAPE
         return currents, shape
 
-    def warm_solver(self, maxits: int = 25) -> "WarmStartSolver":
+    def warm_solver(
+        self, maxits: int = 60, blend: float = 0.5, rtol: float = 3e-3
+    ) -> "WarmStartSolver":
         """Build a solver that warm-starts every solve from a converged reference.
 
         Cold forward solves from a blank flux map almost always fail: FreeGS
@@ -187,7 +189,7 @@ class TokamakEquilibrium:
         tractable at all.
         """
         eq0, I0, shape0 = self._reference_equilibrium()
-        return WarmStartSolver(self, eq0, I0, shape0, maxits=maxits)
+        return WarmStartSolver(self, eq0, I0, shape0, maxits=maxits, blend=blend, rtol=rtol)
 
     def _reference_equilibrium(self, xpoints=None, isoflux=None):
         xpoints = xpoints or [(1.1, -0.6), (1.1, 0.8)]
@@ -255,12 +257,27 @@ class WarmStartSolver:
     optimizer should see a penalty, not a traceback.
     """
 
-    def __init__(self, model: TokamakEquilibrium, eq0, I0: np.ndarray, shape0: PlasmaShape, maxits: int = 25):
+    def __init__(
+        self,
+        model: TokamakEquilibrium,
+        eq0,
+        I0: np.ndarray,
+        shape0: PlasmaShape,
+        maxits: int = 60,
+        blend: float = 0.5,
+        rtol: float = 3e-3,
+    ):
+        # Defaults come from scripts/tune_solver.py: under-relaxation (blend)
+        # plus a looser tolerance lifted convergence from 4/20 to 20/20 and cut
+        # solve time to ~0.3s. See scripts/validate_rtol.py for the check that
+        # this tolerance does not swamp the shape signal with solver noise.
         self.model = model
         self._eq0 = eq0
         self.I0 = np.asarray(I0, dtype=float)
         self.shape0 = shape0
         self.maxits = maxits
+        self.blend = blend
+        self.rtol = rtol
         self.n_solves = 0
         self.n_failures = 0
 
@@ -282,7 +299,9 @@ class WarmStartSolver:
                 profiles = freegs.jtor.ConstrainPaxisIp(
                     eq, self.model.p_axis, self.model.plasma_current, self.model.Btor_R
                 )
-                freegs.solve(eq, profiles, show=False, maxits=self.maxits)
+                freegs.solve(
+                    eq, profiles, show=False, maxits=self.maxits, blend=self.blend, rtol=self.rtol
+                )
             rz = _extract_boundary(eq)
             shape = shape_from_boundary(rz) if rz is not None else INVALID_SHAPE
         except Exception:
