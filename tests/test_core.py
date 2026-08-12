@@ -144,3 +144,34 @@ class TestPhysics:
         problem.weights = {"kappa": 1.0}
         problem.target_shape = PlasmaShape(1.0, 0.4, 1.4, 0.3)
         assert problem.shape_error(bad) == NONCONVERGENCE_PENALTY
+
+
+@pytest.mark.skipif(not FREEGS_AVAILABLE, reason="FreeGS not installed")
+class TestCoilTargetIsOffCentre:
+    """The coil target must not sit near the box centre.
+
+    The box centre is I0, and a variational circuit's default <Z> = 0 maps
+    exactly there. A centred target hands quantum optimizers a free head start.
+    This artifact was caught in a real benchmark run: vqc-search posted the best
+    distance-to-optimum of any optimizer while ranking only fourth on objective.
+    """
+
+    def test_target_is_far_from_box_centre(self):
+        from qfb.coil_problem import CoilShapingProblem
+
+        p = CoilShapingProblem(box_frac=0.05, seed=0)
+        # Every coordinate should sit well away from the centre.
+        assert p.centre_offset_ratio() > 0.5, p.centre_offset_ratio()
+
+    def test_target_stays_inside_box(self):
+        from qfb.coil_problem import CoilShapingProblem
+
+        p = CoilShapingProblem(box_frac=0.05, seed=0)
+        assert np.all(p.I_target >= p.bounds[:, 0])
+        assert np.all(p.I_target <= p.bounds[:, 1])
+
+    def test_optimum_has_zero_objective(self):
+        from qfb.coil_problem import CoilShapingProblem
+
+        p = CoilShapingProblem(box_frac=0.05, seed=0)
+        assert p.objective(p.I_target) == pytest.approx(0.0, abs=1e-9)

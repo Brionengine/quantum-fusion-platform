@@ -36,7 +36,7 @@ class CoilShapingProblem(Problem):
     def __init__(
         self,
         box_frac: float = 0.05,
-        target_offset_frac: float = 0.03,
+        target_offset_ratio: float = 0.7,
         maxits: int = 25,
         nx: int = 65,
         ny: int = 65,
@@ -53,14 +53,26 @@ class CoilShapingProblem(Problem):
         span = np.abs(I0) * box_frac
         bounds = np.stack([I0 - span, I0 + span], axis=1)
 
-        # Ground truth: a reachable point strictly inside the box.
+        # Ground truth: a reachable point placed deliberately OFF-CENTRE.
+        #
+        # The box centre is I0, and a variational circuit outputs <Z> = 0 by
+        # default, which maps exactly to the centre of the box. A target near
+        # I0 therefore hands quantum optimizers a free head start -- the same
+        # centre-bias artifact already fixed for the analytic problems, which
+        # showed up here as vqc-search posting the best distance-to-optimum of
+        # any optimizer while ranking only fourth on objective.
+        #
+        # Fixing it means a fixed offset magnitude at `target_offset_ratio` of
+        # the box half-width, with random signs: far from the centre, still
+        # comfortably inside the box.
         rng = np.random.default_rng(seed)
-        offset = rng.uniform(-target_offset_frac, target_offset_frac, I0.size)
+        signs = rng.choice([-1.0, 1.0], size=I0.size)
+        offset = signs * target_offset_ratio * box_frac
         self.I_target = I0 * (1.0 + offset)
         self.target_shape = self.solver.solve(self.I_target)
         if not self.target_shape.valid:
             raise RuntimeError(
-                "target current vector did not converge; lower target_offset_frac"
+                "target current vector did not converge; lower target_offset_ratio"
             )
 
         self.name = f"coil-shaping:box{box_frac:g}"
@@ -91,6 +103,13 @@ class CoilShapingProblem(Problem):
 
     def _objective(self, x: np.ndarray) -> float:
         return self.shape_error(self.solver.solve(x))
+
+    def centre_offset_ratio(self) -> float:
+        """How far the optimum sits from the box centre, as a fraction of the
+        box half-width. Near zero would mean the centre-bias artifact is back."""
+        half_width = 0.5 * (self.bounds[:, 1] - self.bounds[:, 0])
+        centre = self.bounds.mean(axis=1)
+        return float(np.min(np.abs(self.I_target - centre) / half_width))
 
     def distance_to_optimum(self, x: np.ndarray | None) -> float:
         """Relative L2 distance from a point to the known optimal currents."""
