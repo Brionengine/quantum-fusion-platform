@@ -45,6 +45,7 @@ class CoilShapingProblem(Problem):
     ):
         self.model = TokamakEquilibrium(nx=nx, ny=ny)
         self.solver = self.model.warm_solver(maxits=maxits)
+        self._last_shape: PlasmaShape | None = None
         self.weights = weights or {"kappa": 1.0, "delta": 1.0, "a": 0.5, "R0": 0.5}
 
         I0 = self.solver.I0
@@ -102,7 +103,12 @@ class CoilShapingProblem(Problem):
         return float(np.sqrt(sum(terms) / sum(weights)))
 
     def _objective(self, x: np.ndarray) -> float:
-        return self.shape_error(self.solver.solve(x))
+        shape = self.solver.solve(x)
+        # Cache so residual_vector can reuse this solve instead of paying for
+        # a second one. Without this it would bypass the budget counter
+        # entirely, which would quietly break the equal-budget guarantee.
+        self._last_shape = shape
+        return self.shape_error(shape)
 
     def centre_offset_ratio(self) -> float:
         """How far the optimum sits from the box centre, as a fraction of the
@@ -128,3 +134,28 @@ class CoilShapingProblem(Problem):
             f"a={t.a:.4f} R0={t.R0:.4f}\n"
             f"  bounds       : +/-{100 * (self.bounds[0, 1] / abs(self.I0[0]) - 1):.1f}% of I0"
         )
+
+    def residual_vector(self, x: np.ndarray) -> np.ndarray:
+        """Per-parameter relative shape errors, rather than their RMS.
+
+        The scalar objective compresses four numbers into one and throws the
+        rest away. A real plasma control system keeps the full error vector,
+        because knowing *which* shape parameter is off is what makes a
+        correction computable rather than merely searchable.
+
+        This routes through `objective`, so it costs exactly one *counted*
+        equilibrium solve -- identical budget to any other optimizer's
+        evaluation. The extra information was always present in that solve; the
+        scalar was simply discarding it.
+        """
+        self.objective(x)  # counts against the budget and populates the cache
+        shape = self._last_shape
+        if shape is None or not shape.valid:
+            return np.full(4, NONCONVERGENCE_PENALTY)
+        t = self.target_shape
+        return np.array([
+            (shape.kappa - t.kappa) / t.kappa,
+            (shape.delta - t.delta) / t.delta,
+            (shape.a - t.a) / t.a,
+            (shape.R0 - t.R0) / t.R0,
+        ])

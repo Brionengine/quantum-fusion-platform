@@ -197,6 +197,20 @@ class Benchmark:
 def default_optimizers(include_quantum: bool = True) -> dict[str, Optimizer]:
     """Instantiate the standard optimizer lineup."""
     opts: dict[str, Optimizer] = {name: cls() for name, cls in CLASSICAL_OPTIMIZERS.items()}
+
+    try:
+        from .novel import NOVEL_OPTIMIZERS
+
+        for name, cls in NOVEL_OPTIMIZERS.items():
+            if name == "quantum-kernel-bo" and not include_quantum:
+                continue
+            try:
+                opts[name] = cls()
+            except Exception as exc:
+                print(f"  ({name} unavailable: {exc})")
+    except Exception as exc:
+        print(f"  (novel optimizers unavailable: {exc})")
+
     if include_quantum:
         try:
             from .quantum import QUANTUM_OPTIMIZERS
