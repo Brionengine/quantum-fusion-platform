@@ -18,7 +18,14 @@ from qfb.noise import (
     zero_noise_extrapolation,
 )
 
-QUANTUM_OS_PATH = "/mnt/c/Github/Advanced-State-Of-The-Art-Quantum-Supercomputer"
+import os
+
+# Path to the quantum_os package, if present. Override with QFB_QUANTUM_OS_PATH;
+# these tests skip when it is not available, so the suite passes anywhere.
+QUANTUM_OS_PATH = os.environ.get(
+    "QFB_QUANTUM_OS_PATH",
+    os.path.expanduser("~/Advanced-State-Of-The-Art-Quantum-Supercomputer"),
+)
 
 
 class TestCircuitSpec:

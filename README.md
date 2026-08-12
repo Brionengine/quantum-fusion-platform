@@ -145,13 +145,89 @@ qfb bench --problem coil --out results.json
 .venv/bin/python -m pytest tests/ -q
 ```
 
-## Status
+## Results
 
-Working: physics core, six classical optimizers, two quantum optimizers,
-budget-enforced harness, 25 passing tests.
+Six seeds, 80 evaluations each, on the coil-shaping problem:
+
+| optimizer | f median | f best | f worst | dist to optimum |
+|---|---|---|---|---|
+| vqc-search | **0.00124** | 0.00097 | 0.00138 | 0.0334 |
+| nelder-mead | 0.00141 | **0.000057** | 0.0239 | 0.0316 |
+| differential-evolution | 0.00181 | 0.00074 | 0.0029 | 0.0211 |
+| random-search | 0.00263 | 0.00225 | 0.0055 | 0.0185 |
+| latin-hypercube | 0.00283 | 0.00137 | 0.0038 | 0.0190 |
+| cma-es | 0.00292 | 0.00035 | 0.0042 | 0.0539 |
+| powell | 0.00381 | 0.00153 | 0.0065 | 0.0476 |
+| qcbm-eda | 0.00403 | 0.00289 | 0.0042 | 0.0220 |
+
+**The pre-registered prediction failed.** `vqc-search` beat CMA-ES,
+differential evolution and random search, all of which it was predicted to lose
+to. It is recorded as failed rather than quietly revised.
+
+That is *not* a quantum-advantage claim, for a reason visible in the table:
+`vqc-search` has the tightest spread but `nelder-mead`'s best run is **17x
+better** than anything the circuit reached. The circuit parametrization smooths
+the search space, so it neither fails badly nor succeeds greatly. It wins the
+median by consistency, not capability. It also sits *furthest* from the true
+optimum, meaning it matched the target shape through different coil currents --
+the currents-to-shape map is not injective.
+
+## Beyond the benchmark
+
+Two further modules extend the physics, both zero-dimensional:
+
+**`qfb/fusion.py`** -- Bosch-Hale D-T reactivity, IPB98(y,2) confinement
+scaling, Bremsstrahlung, and a self-consistent power balance. Validated:
+reactivity within 3% of published values at 10/20/64 keV; ITER geometry
+reproduces its ~840 m^3 plasma volume to 1%.
+
+The benchmark's own `TestTokamak` has **no steady state** at reactor
+conditions -- weaker confinement demands more heating, which weakens
+confinement further, and the power balance runs away. That runaway is the
+physical answer, so tau_E and Q are withheld rather than reported. ITER-scale
+gives Q = 3.4, SPARC-scale Q = 1.6.
+
+**`qfb/longpulse.py`** -- what limits pulse *duration*, which is a separate
+problem from performance: volt-second balance and bootstrap current, divertor
+heat exhaust, tungsten impurity accumulation, and ELM loading. Machine presets
+for EAST, KSTAR, WEST, JT-60SA, ITER and SPARC.
+
+It reproduces the documented showstoppers. Reactor exhaust needs a radiative
+fraction above 90% to stay under the tungsten limit, and unmitigated Type-I
+ELMs need mitigation of order 30x. It also corrected an error in this README's
+author: the heat-flux channel *narrows* on larger machines, since
+lambda_q ~ B_pol^-1.19 and B_pol rises with plasma current, so ITER's strip is
+about 4-5x narrower than EAST's. Exhaust gets harder with scale, not easier.
+
+## What this does NOT do
+
+Stated plainly, because the gap matters more than the features:
+
+- **No fusion energy.** Nothing here produces power. The equilibrium solver
+  computes force balance and geometry; it contains no reactions, no
+  temperature, no tritium, no neutrons.
+- **No experimental validation.** Every result is simulation compared against
+  simulation or against published formulas. Not one real shot.
+- **No real-time control.** Plasma control systems run feedback at 1-10 kHz;
+  this is offline black-box optimization, roughly five orders of magnitude too
+  slow and the wrong architecture besides.
+- **No transport, MHD stability, or plasma-wall interaction.** The 0-D models
+  assume profiles rather than solving for them.
+- **No disruption predictor.** The framework could host one; training it
+  requires experimental shot data, which is a data-access problem rather than
+  a coding one.
+- **Nothing about materials or tritium breeding.** Neutron-tolerant first
+  walls and breeding blankets are hardware, and no software substitutes for
+  them.
 
 Analytic problems are *not* plasma models. Results there describe search
 behaviour in a given dimension and say nothing about fusion.
+
+## Status
+
+113 passing tests. Physics core, eleven optimizers (six classical, two
+quantum, three novel), pluggable backends, a non-blocking safety governor,
+fusion performance and long-pulse models.
 
 ## License
 
