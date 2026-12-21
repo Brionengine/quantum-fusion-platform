@@ -1,0 +1,284 @@
+# AIAP Workflow ci-cd.yml v1.0.0 - managed by Brionengine/aiap-workflow.
+# Change the template in that repo, then run `aiap install <repo>`; edits made here are overwritten.
+#
+# Jobs: plan -> test (oldest and newest supported Python), lint, security -> build -> github-release.
+# A release happens only when started by hand: Actions > AIAP CI/CD Pipeline > Run workflow > tick "release".
+# Optional settings in pyproject.toml:
+#   [tool.aiap]
+#   python-versions = ["3.12"]    # use these instead of the ones taken from requires-python
+#   extras = ["dev", "plasma"]    # optional-dependency groups to install for the tests
+name: AIAP CI/CD Pipeline
+
+on:
+  push:
+    branches: [main, master, develop]
+  pull_request:
+    branches: [main, master, develop]
+  schedule:
+    - cron: '17 6 * * 1'  # weekly (Monday 06:17 UTC), so new library versions that break a repo show up
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Make a GitHub release (main or master only)
+        type: boolean
+        default: false
+      version:
+        description: Release version such as 1.2.0 (default is the version in pyproject.toml)
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      pythons: ${{ steps.plan.outputs.pythons }}
+      extras: ${{ steps.plan.outputs.extras }}
+      package: ${{ steps.plan.outputs.package }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Read project settings
+        id: plan
+        run: |
+          python -m pip install --quiet --disable-pip-version-check packaging
+          python - <<'PY'
+          import json
+          import os
+          import pathlib
+          import tomllib
+
+          from packaging.specifiers import SpecifierSet
+
+          SUPPORTED = ["3.10", "3.11", "3.12"]
+          path = pathlib.Path("pyproject.toml")
+          data = tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+          project = data.get("project", {})
+          aiap = data.get("tool", {}).get("aiap", {})
+
+          versions = aiap.get("python-versions")
+          if not versions:
+              spec = SpecifierSet(project.get("requires-python") or "")
+              ok = [v for v in SUPPORTED if spec.contains(v + ".0")] or SUPPORTED[-1:]
+              versions = sorted({ok[0], ok[-1]}, key=lambda v: tuple(int(x) for x in v.split(".")))
+
+          groups = project.get("optional-dependencies", {})
+          extras = aiap.get("extras")
+          if extras is None:
+              extras = [g for g in ("test", "tests", "dev") if g in groups][:1]
+          missing = [g for g in extras if g not in groups]
+          if missing:
+              raise SystemExit(f"[tool.aiap] extras are not in optional-dependencies: {missing}")
+
+          package = bool(data.get("build-system")) or pathlib.Path("setup.py").exists()
+          outputs = {
+              "pythons": json.dumps(versions),
+              "extras": ",".join(extras),
+              "package": "yes" if package else "no",
+              "version": str(project.get("version", "")),
+          }
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              for key, value in outputs.items():
+                  fh.write(f"{key}={value}\n")
+                  print(f"{key}={value}")
+          PY
+
+  test:
+    name: test (Python ${{ matrix.python-version }})
+    needs: plan
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ${{ fromJSON(needs.plan.outputs.pythons) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        env:
+          PACKAGE: ${{ needs.plan.outputs.package }}
+          EXTRAS: ${{ needs.plan.outputs.extras }}
+        run: |
+          python -m pip install --upgrade pip
+          for f in requirements.txt requirements-dev.txt; do
+            if [ -f "$f" ]; then pip install -r "$f"; fi
+          done
+          if [ "$PACKAGE" = yes ]; then
+            if [ -n "$EXTRAS" ]; then pip install -e ".[$EXTRAS]"; else pip install -e .; fi
+          fi
+          pip install pytest
+
+      - name: Check that every Python file compiles
+        run: python -m compileall -q -x '(^|/)(\.git|\.venv|venv|build|dist|node_modules)(/|$)' .
+
+      - name: Run tests
+        run: |
+          set +e
+          python -m pytest -q
+          code=$?
+          if [ "$code" -eq 5 ]; then
+            echo "::error title=No tests::pytest found no tests. The AIAP Workflow needs at least one test."
+          fi
+          exit "$code"
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install flake8
+        run: python -m pip install --quiet flake8
+
+      - name: Errors that always fail (syntax errors, undefined names)
+        run: |
+          flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics \
+            --exclude=.git,.venv,venv,build,dist,node_modules
+
+      - name: Style
+        run: |
+          if [ -f .flake8 ] || grep -qs '^\[flake8\]' setup.cfg tox.ini; then
+            flake8 .
+          else
+            echo "This repo has no flake8 settings, so style findings are listed but do not fail the run."
+            flake8 . --exit-zero --count --statistics --max-line-length=100 \
+              --exclude=.git,.venv,venv,build,dist,node_modules
+          fi
+
+  security:
+    needs: plan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (full history)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Scan the history for secrets (gitleaks)
+        env:
+          GITLEAKS_VERSION: 8.30.1
+        run: |
+          tool="$RUNNER_TEMP/gitleaks"
+          mkdir -p "$tool"
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          (cd "$tool" \
+            && curl -sSfLO "$base/$archive" \
+            && curl -sSfLO "$base/gitleaks_${GITLEAKS_VERSION}_checksums.txt" \
+            && grep " ${archive}\$" "gitleaks_${GITLEAKS_VERSION}_checksums.txt" | sha256sum -c - \
+            && tar -xzf "$archive" gitleaks)
+          "$tool/gitleaks" git --redact --no-banner --verbose .
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Check dependencies for known vulnerabilities (report only)
+        env:
+          PACKAGE: ${{ needs.plan.outputs.package }}
+          EXTRAS: ${{ needs.plan.outputs.extras }}
+        run: |
+          python -m pip install --quiet --upgrade pip pip-audit
+          for f in requirements.txt requirements-dev.txt; do
+            if [ -f "$f" ]; then pip install --quiet -r "$f"; fi
+          done
+          if [ "$PACKAGE" = yes ]; then
+            if [ -n "$EXTRAS" ]; then pip install --quiet -e ".[$EXTRAS]"; else pip install --quiet -e .; fi
+          fi
+          if ! pip-audit --skip-editable --progress-spinner off; then
+            echo "::warning title=pip-audit::Some installed dependencies have known vulnerabilities. See this job's log."
+          fi
+
+  build:
+    needs: [plan, test, lint, security]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Create distribution package
+        env:
+          PACKAGE: ${{ needs.plan.outputs.package }}
+        run: |
+          if [ "$PACKAGE" = yes ]; then
+            python -m pip install --quiet build twine
+            python -m build
+            twine check dist/*
+          else
+            name="${GITHUB_REPOSITORY#*/}"
+            mkdir -p dist
+            git archive --format=tar.gz --prefix="${name}/" -o "dist/${name}-${GITHUB_SHA::7}.tar.gz" HEAD
+          fi
+          ls -la dist
+
+      - name: Keep the package with this run
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          retention-days: 14
+
+  github-release:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    # Releases are made on request (Actions > Run workflow > tick "release"), never on a push.
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.release &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    permissions:
+      contents: write
+    steps:
+      - name: Get the package built by this run
+        uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_VERSION: ${{ inputs.version }}
+          PROJECT_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          version="${INPUT_VERSION:-$PROJECT_VERSION}"
+          if [ -z "$version" ]; then
+            echo "::error::No version. Give one when starting the run, or set version in pyproject.toml."
+            exit 1
+          fi
+          tag="v${version#v}"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release $tag already exists."
+            exit 1
+          fi
+          gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "${GITHUB_REPOSITORY#*/} $tag" --generate-notes

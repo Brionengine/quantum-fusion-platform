@@ -13,7 +13,10 @@ authors = [{ name = "Brion" }]
 keywords = ["fusion", "tokamak", "plasma", "quantum-computing", "optimization", "benchmark"]
 
 dependencies = [
-    "numpy>=1.24",
+    # freegs 0.8.2, its latest release, fails with numpy 2.4+ (array-to-scalar conversion in
+    # find_critical). Fixed upstream in freegs commit e91643b87, not yet released; drop this cap
+    # once a freegs release after 0.8.2 is out.
+    "numpy>=1.24,<2.4",
     "scipy>=1.10",
     "freegs>=0.8",
     "cma>=3.3",
